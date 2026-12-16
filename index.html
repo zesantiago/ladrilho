@@ -294,7 +294,23 @@ h2.serif{font-size:28px;line-height:1.12;margin:4px 0 6px}
 .festa svg{margin:4px auto 10px;display:block}
 
 @media (prefers-reduced-motion:reduce){*{animation:none !important;transition:none !important}}
+
+/* ---------- modo app: um celular só, em tela cheia, sem moldura ---------- */
+body.real{background:var(--cal)}
+body.real .proto-barra,body.real .aparelho>.rot{display:none}
+body.real .palco{display:block;padding:0}
+body.real .aparelho{display:none}
+body.real .aparelho.eu{display:block;width:100%}
+body.real .app{width:100%;max-width:560px;margin:0 auto;height:100vh;height:100dvh;border:0;border-radius:0;box-shadow:none}
+body.real .status{height:max(10px,env(safe-area-inset-top))}
+body.real .status>*{display:none}
+body.real .aviso{top:calc(env(safe-area-inset-top) + 10px)}
+body.real .rodape{padding-bottom:max(18px,env(safe-area-inset-bottom))}
+body.real .abas{padding-bottom:max(14px,env(safe-area-inset-bottom))}
+body.real .folha{padding-bottom:max(22px,env(safe-area-inset-bottom))}
 </style>
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body>
 <div class="proto" id="proto">
@@ -356,21 +372,32 @@ function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function
    ESTADO: o que é compartilhado (S) e o que é de cada tela (U)
    ============================================================ */
 var KS = 'casa2_estado_v1', KU = 'casa2_ui_v1';
+/* modo app (padrão): um celular, login e banco no Supabase. Modo protótipo: ?prototipo=1 */
+var REAL = !/[?&]prototipo=1(&|$)/.test(location.search);
+var EU = 'A';                                   // no modo app: o papel de quem está logado
+var R = { etapa: 'carregando', avisos: [] };    // no modo app: sessão, casa, versão, fila
+var naFila = [], enviando = false, reaplicando = false, sb = null;
 function novo() {
   return { nomes: { A: '', B: '' }, fase: 'novo', tarefas: [], versao: 0, aceito: { A: 0, B: 0 }, mudancas: [], propostas: [], feitos: {}, trocas: {},
     tempo: null, hoje: hojeReal(), inicio: null, checkins: [], log: [], preco: Math.random() < 0.5 ? 'A' : 'B', folgas: {}, marcos: [], zap: null };
 }
 function uiNovo(p) { return { tela: p === 'A' ? 'boas' : 'nada', folha: null, filtro: 'todos', sem: 0, modo: 'semana', mes: 0, rasc: {}, aviso: null, anim: null }; }
 var S, U;
-try { S = JSON.parse(localStorage.getItem(KS)); U = JSON.parse(localStorage.getItem(KU)); } catch (e) {}
+if (!REAL) try { S = JSON.parse(localStorage.getItem(KS)); U = JSON.parse(localStorage.getItem(KU)); } catch (e) {}
 if (!S || !S.nomes) S = novo();
 if (!S.folgas) S.folgas = {}; if (!S.marcos) S.marcos = [];
 if (!U || !U.A) U = { A: uiNovo('A'), B: uiNovo('B') };
-function salvar() { try { localStorage.setItem(KS, JSON.stringify(S)); localStorage.setItem(KU, JSON.stringify({ A: Object.assign({}, U.A, { aviso: null }), B: Object.assign({}, U.B, { aviso: null }) })); } catch (e) {} }
+function salvar() {
+  if (REAL) { salvarReal(); return; }
+  try { localStorage.setItem(KS, JSON.stringify(S)); localStorage.setItem(KU, JSON.stringify({ A: Object.assign({}, U.A, { aviso: null }), B: Object.assign({}, U.B, { aviso: null }) })); } catch (e) {} }
 function outro(p) { return p === 'A' ? 'B' : 'A'; }
 function nm(p) { return S.nomes[p] || (p === 'A' ? 'Pessoa 1' : 'Pessoa 2'); }
 function cor(q) { return q === 'A' ? 'var(--a)' : q === 'B' ? 'var(--b)' : q === 'F' ? 'var(--terra)' : 'var(--casa)'; }
-function logar(ev, p, dados) { S.log.push(Object.assign({ evento: ev, quem: p || null, dia: S.hoje, em: new Date().toISOString() }, dados || {})); }
+function logar(ev, p, dados) {
+  var e = Object.assign({ evento: ev, quem: p || null, dia: S.hoje, em: new Date().toISOString() }, dados || {});
+  S.log.push(e);
+  if (REAL) { if (S.log.length > 300) S.log.splice(0, S.log.length - 300); gravarEvento(e); }
+}
 function tarefa(id) { return S.tarefas.filter(function (t) { return t.id === id; })[0]; }
 function ativas() { return S.tarefas.filter(function (t) { return !t.removida; }); }
 
@@ -455,6 +482,11 @@ function responder(p, id, ok) {
 
 /* ---------- avisos que chegam no outro celular ---------- */
 function avisar(p, txt) {
+  if (REAL) {   // no app, o aviso do outro chega quando o celular dele recebe a mudança (veja avisosDaMudanca)
+    if (p !== EU || reaplicando) return;
+    R.avisos.push(txt); if (!R.avisoTimer) proximoAviso();
+    return;
+  }
   U[p].aviso = { txt: txt, id: Math.random() };
   var id = U[p].aviso.id;
   setTimeout(function () { if (U[p].aviso && U[p].aviso.id === id) { U[p].aviso = null; render(p); } }, 3200);
@@ -551,9 +583,11 @@ function simbolo(w) {   // a casa de duas metades
    ============================================================ */
 function telaDe(p) {
   var u = U[p];
+  if (REAL && R.etapa !== 'app') return R.etapa;   // carregando, entrar, link ou convite (antes de entrar na casa)
   if (S.fase === 'novo') return p === 'A' ? u.tela : 'nada';
   if (S.fase === 'convite') {
     if (p === 'B') return u.tela === 'revisar' ? 'revisar' : 'convite';
+    if (REAL && u.tela === 'enviar') return 'enviar';
     return ['hoje', 'semana', 'voces'].indexOf(u.tela) >= 0 ? u.tela : 'hoje';
   }
   return ['hoje', 'semana', 'voces'].indexOf(u.tela) >= 0 ? u.tela : 'hoje';
@@ -627,7 +661,7 @@ T.enviar = function (p) {
   return { html: '<div class="passo"><button type="button" class="volta" data-act="ir" data-t="tempo" aria-label="Voltar">' + IC.volta + '</button></div>' +
     '<h2 class="serif">Agora é com ' + esc(nm('B')) + '.</h2><p class="sub">' + esc(nm('B')) + ' recebe isto e pode mudar o que quiser:</p>' +
     '<div class="aviso-n"><div class="ic">' + IC.mini + '</div><div><b>Ladrilho</b><p>' + esc(nm('A')) + ' montou a casa de vocês: ' + n + ' tarefas' + esc(tv) + '. Vale pra você?</p></div></div>' +
-    '<p class="miudo" style="margin-top:16px">No protótipo, o convite aparece direto no celular ao lado.</p>',
+    (REAL ? '' : '<p class="miudo" style="margin-top:16px">No protótipo, o convite aparece direto no celular ao lado.</p>'),
     rodape: '<button type="button" class="btn sec" data-act="enviar" data-via="link">Copiar link</button><button type="button" class="btn zap" data-act="enviar" data-via="whatsapp">Mandar no WhatsApp</button>' };
 };
 
@@ -635,8 +669,24 @@ T.enviar = function (p) {
 T.nada = function () {
   return { html: '<div class="boas" style="text-align:center;align-items:center">' + simbolo(64) + '<h2 class="serif">Nada por aqui ainda.</h2><p class="sub">Quando alguém te chamar para combinar a casa, o convite aparece aqui.</p></div>' };
 };
+/* ---- só no modo app: entrar pelo e-mail ---- */
+T.carregando = function () {
+  return { html: '<div class="boas" style="text-align:center;align-items:center">' + simbolo(64) + (R.msg ? '<p class="sub">' + esc(R.msg) + '</p>' : '') + '</div>' };
+};
+T.entrar = function (p) {
+  return { html: '<div class="boas">' + faixa() + simbolo(72) +
+    '<h1 class="serif">A casa em dia, um ladrilho de cada vez.</h1>' +
+    '<p class="sub">Entre com seu e-mail. A gente manda um link, e é só tocar nele.</p>' +
+    '<label class="campo"><span>Seu e-mail</span><input data-in="email" type="email" inputmode="email" autocomplete="email" autocapitalize="off" value="' + esc(U[p].rasc.email || '') + '" placeholder="voce@email.com"></label></div>',
+    rodape: '<button type="button" class="btn" data-act="mandar-link"' + (R.mandando ? ' disabled' : '') + '>Mandar link</button>' };
+};
+T.link = function () {
+  return { html: '<div class="boas">' + simbolo(64) + '<h2 class="serif">Olhe seu e-mail.</h2>' +
+    '<p class="sub">Mandamos um link para ' + esc(R.email || '') + '. Toque nele para entrar.</p></div>',
+    rodape: '<button type="button" class="btn sec" data-act="outro-email">Usar outro e-mail</button>' };
+};
 T.convite = function () {
-  var n = ativas().length;
+  var n = R.previa ? R.previa.n : ativas().length;   // antes de entrar na casa, o número vem do link do convite
   return { html: '<div class="boas">' + faixa() + simbolo(72) +
     '<h1 class="serif">' + esc(nm('A')) + ' te chamou para combinar a casa de vocês.</h1>' +
     '<p class="sub">São ' + n + ' tarefas, com quem costuma fazer cada uma. Se algo não for bem assim, é só mudar.</p></div>',
@@ -667,6 +717,7 @@ T.hoje = function (p) {
   if (S.fase === 'convite') {
     return { html: h + '<p class="resumo">A casa está montada. Falta ' + esc(nm('B')) + ' conferir.</p>' +
       '<div class="pend" style="border-style:dashed"><small>Esperando ' + esc(nm('B')) + '</small><p>Quando ' + esc(nm('B')) + ' confirmar, seu dia aparece aqui.</p></div>' +
+      (REAL && p === 'A' ? '<button type="button" class="lnk" data-act="ir" data-t="enviar">Mandar o convite de novo</button>' : '') +
       '<p class="miudo" style="margin-top:18px">Dá para espiar a semana na aba Semana.</p>', abas: true };
   }
   if (S.fase === 'ajuste' && p === 'A') {
@@ -804,6 +855,9 @@ T.voces = function (p) {
   if (S.fase === 'ativo') h += '<button type="button" class="lnk" data-act="nova">+ Pôr outra tarefa</button>';
   h += '<div class="rotulo">Avisos</div><div class="seg c2" role="group" aria-label="Onde receber avisos"><button type="button" class="q-D" data-act="zap" data-v="app" aria-pressed="' + (S.zap !== 'whatsapp') + '">No app</button><button type="button" class="q-D" data-act="zap" data-v="whatsapp" aria-pressed="' + (S.zap === 'whatsapp') + '">No WhatsApp</button></div><p class="miudo">No protótipo, só guarda a preferência.</p>';
   h += '<div class="rotulo">Plano do casal</div><button type="button" class="cb-l" data-act="plano"><span class="nm">Ver o que muda no plano pago<small>Um plano só, para os dois</small></span><span aria-hidden="true">›</span></button>';
+  if (REAL) h += '<div class="rotulo">Conta <span>' + esc(R.email || '') + '</span></div>' +
+    '<button type="button" class="cb-l" data-act="sair"><span class="nm">Sair</span></button>' +
+    '<button type="button" class="cb-l" data-act="apagar"><span class="nm" style="color:var(--erro)">Apagar os dados da casa</span></button>';
   return { html: h, abas: true };
 };
 
@@ -903,6 +957,10 @@ F.plano = function (p) {
     '<p class="miudo" style="text-align:center">Protótipo: nada é cobrado.</p>';
 };
 F.obrigadoPlano = function () { return '<h3>Obrigado</h3><p class="sub">Ainda não estamos cobrando. Valeu pelo clique: ajuda a gente a decidir o preço.</p><div class="acoes"><button type="button" class="btn" data-act="fechar">Fechar</button></div>'; };
+F.apagar = function () {
+  return '<h3>Apagar os dados da casa?</h3><p class="sub">Apaga as tarefas, os pedidos e tudo o que vocês marcaram, para os dois. Não dá para desfazer.</p>' +
+    '<div class="acoes"><button type="button" class="btn sec" data-act="fechar">Cancelar</button><button type="button" class="btn" style="background:var(--erro)" data-act="apagar-ok">Apagar</button></div>';
+};
 F.festa = function (p) {
   return '<div class="festa">' + simbolo(72) + '<h3>Fechou. A casa está combinada.</h3><p class="sub">Cada tarefa feita vai pintar um ladrilho da parede de vocês.</p></div><div class="acoes"><button type="button" class="btn" data-act="fechar">Ver o meu dia</button></div>';
 };
@@ -926,7 +984,8 @@ function render(p) {
   var h = '<div class="status"><span>' + hora() + '</span><span class="bat" aria-hidden="true"></span></div>' + (r.topo || '') +
     '<div class="conteudo ' + (r.cls || '') + '" id="c-' + p + '">' + r.html + '</div>' + (r.rodape ? '<div class="rodape">' + r.rodape + '</div>' : '') + (r.abas ? abas(p, tela) : '');
   if (u.folha && F[u.folha.tipo]) h += '<div class="fundo" data-act="fechar"></div><div class="folha" role="dialog" aria-modal="true">' + F[u.folha.tipo](p, u.folha) + '</div>';
-  if (u.aviso) h += '<div class="aviso" role="status"><span class="ic">' + IC.mini + '</span><span>' + esc(u.aviso.txt) + '</span></div>';
+  var av = REAL ? R.avisoAtual : u.aviso;
+  if (av) h += '<div class="aviso" role="status"><span class="ic">' + IC.mini + '</span><span>' + esc(av.txt) + '</span></div>';
   el.innerHTML = h;
   var c = el.querySelector('.conteudo'); if (c) c.scrollTop = u._sc || 0;
   if (u.foco) { var alvo = document.getElementById(u.foco); u.foco = null; if (alvo && c) c.scrollTop = alvo.offsetTop - c.offsetTop - 6; }
@@ -940,7 +999,14 @@ function abas(p, tela) {
   }).join('') + '</nav>';
 }
 function hora() { var x = new Date(); return x.getHours() + ':' + String(x.getMinutes()).padStart(2, '0'); }
-function tudo() { checarMarcos(); salvar(); render('A'); render('B'); document.getElementById('p-dia').textContent = 'Dia simulado: ' + dataLonga(S.hoje); }
+function tudo() {
+  if (REAL) {
+    if (reaplicando) return;
+    if (R.etapa === 'app') { if (S.hoje !== hojeReal()) S.hoje = hojeReal(); checarMarcos(); }
+    salvar(); render(EU); return;
+  }
+  checarMarcos(); salvar(); render('A'); render('B'); document.getElementById('p-dia').textContent = 'Dia simulado: ' + dataLonga(S.hoje);
+}
 
 /* ============================================================
    AÇÕES
@@ -953,7 +1019,9 @@ function acao(p, a, el) {
     case 'fechar': u.folha = null; u.rasc.tv = null; u.rasc.nova = null; break;
     /* começo */
     case 'nomes-ok':
-      S.nomes.A = u.rasc.nA.trim(); S.nomes.B = u.rasc.nB.trim(); u.tela = 'tarefas'; logar('nomes', p); break;
+      S.nomes.A = u.rasc.nA.trim(); S.nomes.B = u.rasc.nB.trim(); u.tela = 'tarefas'; logar('nomes', p);
+      if (REAL && !R.casalId) criarCasa();
+      break;
     case 'marcar':
       var sel = u.rasc.sel, i = sel.indexOf(ds_.id); if (i >= 0) sel.splice(i, 1); else sel.push(ds_.id); break;
     case 'extra':
@@ -975,6 +1043,7 @@ function acao(p, a, el) {
     case 'tempo-ok': S.tempo = { dia: u.rasc.tDia, periodo: u.rasc.tPer, ideia: u.rasc.tIdeia || '', freq: 'semana', ok: false }; liberarTempo(); u.tela = 'enviar'; break;
     case 'tempo-pular': S.tempo = null; u.tela = 'enviar'; break;
     case 'enviar':
+      if (REAL && !reaplicando && !mandarConvite(ds_.via)) break;
       S.fase = 'convite'; S.versao = 1; S.aceito = { A: 1, B: 0 }; u.tela = 'hoje'; U.B.tela = 'convite'; U.B.rasc = {};
       logar('convite_enviado', p, { tarefas: ativas().length, tempo: !!S.tempo, via: ds_.via || '' });
       avisar('B', nm('A') + ' te chamou para combinar a casa de vocês.'); break;
@@ -997,6 +1066,8 @@ function acao(p, a, el) {
     /* dia a dia */
     case 'fiz':
       var k = S.hoje + '|' + ds_.id;
+      if (ds_.quer === '1' && S.feitos[k]) break;          // ao refazer depois de um conflito, vale o que a pessoa quis
+      if (ds_.quer === '0' && !S.feitos[k]) break;
       if (S.feitos[k]) { delete S.feitos[k]; logar('desfeito', p); }
       else { S.feitos[k] = { por: p, hora: hora(), obrigado: false }; logar('feito', p, { tarefa: ds_.id }); if (tarefa(ds_.id).quem !== 'D' || true) avisar(outro(p), nm(p) + ' fez: ' + tarefa(ds_.id).nome.toLowerCase() + '.'); }
       break;
@@ -1043,6 +1114,7 @@ function acao(p, a, el) {
       CAT.forEach(function (g) { g.t.forEach(function (t) { if (t[0] === r.id) { item = t; grp = g.g; } }); });
       propor(p, { tipo: 'nova', tarefa: { id: item[0], nome: item[1], grupo: grp, freq: item[2], quem: r.quem, vez: 'A' }, texto: 'pôr ' + item[1].toLowerCase() + ' na casa', pergunta: 'Pôr ' + item[1].toLowerCase() + ' na casa, com ' + quemTxtNeutro(r.quem) + '?' });
       u.folha = null; u.rasc.nova = null; break;
+    case 'apagar': u.folha = { tipo: 'apagar' }; break;
     case 'plano': u.folha = { tipo: 'plano' }; logar('plano_visto', p, { preco: S.preco }); break;
     case 'plano-quero': logar('plano_clique', p, { preco: S.preco, opcao: ds_.o }); u.folha = { tipo: 'obrigadoPlano' }; break;
     /* semana */
@@ -1068,7 +1140,7 @@ document.addEventListener('click', function (ev) {
   var ap = ev.target.closest('.app'); if (!ap) return;
   if (arr.engole) { arr.engole = false; ev.preventDefault(); return; }
   var el = ev.target.closest('[data-act]'); if (!el || el.disabled) return;
-  acao(ap.dataset.p, el.dataset.act, el);
+  agir(ap.dataset.p, el.dataset.act, el);
 });
 document.addEventListener('input', function (ev) {
   var ap = ev.target.closest('.app'); if (!ap || !ev.target.dataset.in) return;
@@ -1078,8 +1150,9 @@ document.addEventListener('input', function (ev) {
 document.addEventListener('keydown', function (ev) {
   if (ev.key !== 'Enter' || !ev.target.dataset || !ev.target.dataset.in) return;
   var ap = ev.target.closest('.app'); var p = ap.dataset.p;
-  if (ev.target.dataset.in === 'extra') { ev.preventDefault(); acao(p, 'extra', ev.target); }
-  if (ev.target.dataset.in === 'nB' && !document.getElementById('nomes-ok').disabled) acao(p, 'nomes-ok', ev.target);
+  if (ev.target.dataset.in === 'email') { ev.preventDefault(); agir(p, 'mandar-link', ev.target); }
+  if (ev.target.dataset.in === 'extra') { ev.preventDefault(); agir(p, 'extra', ev.target); }
+  if (ev.target.dataset.in === 'nB' && !document.getElementById('nomes-ok').disabled) agir(p, 'nomes-ok', ev.target);
   if (ev.target.dataset.in === 'nA') { var n = ap.querySelector('[data-in="nB"]'); if (n) n.focus(); }
 });
 
@@ -1096,8 +1169,9 @@ document.addEventListener('pointerdown', function (ev) {
 function comecaArraste() {
   var g = arr.g, r = g.linha.getBoundingClientRect(), m = g.ap.getBoundingClientRect();
   g.on = true; g.f = g.linha.cloneNode(true); g.f.classList.add('fantasma');
-  g.f.style.width = r.width + 'px'; g.f.style.left = (r.left - m.left - 11) + 'px'; g.f.style.top = (r.top - m.top - 11) + 'px';
-  g.dy = g.y - r.top; g.mt = m.top + 11; g.ap.appendChild(g.f); g.linha.classList.add('origem');
+  var bl = g.ap.clientLeft, bt = g.ap.clientTop;   // largura da moldura (11px no protótipo, 0 no app)
+  g.f.style.width = r.width + 'px'; g.f.style.left = (r.left - m.left - bl) + 'px'; g.f.style.top = (r.top - m.top - bt) + 'px';
+  g.dy = g.y - r.top; g.mt = m.top + bt; g.ap.appendChild(g.f); g.linha.classList.add('origem');
   if (navigator.vibrate) try { navigator.vibrate(12); } catch (e) {}
 }
 function alvoEm(g, x, y) {
@@ -1127,10 +1201,11 @@ document.addEventListener('pointerup', function (ev) {
       if (S.tempo && S.tempo.ok && para === S.tempo.dia) { avisar(g.p, cap(DIAS[para]) + ' é o tempo de vocês. Escolha outro dia.'); tudo(); }
       else if (para !== de && t.dias.indexOf(para) >= 0) { avisar(g.p, cap(t.nome) + ' já acontece na ' + DIAS[para] + '.'); tudo(); }
       else if (para !== de) {
-        propor(g.p, { tipo: 'dia', tid: t.id, de: de, para: para, texto: t.nome.toLowerCase() + ' para ' + DIAS[para], pergunta: cap(t.nome) + ': mudar de ' + DIAS[de] + ' para ' + DIAS[para] + '?' });
-        tudo();
+        var fazer = function () { propor(g.p, { tipo: 'dia', tid: t.id, de: de, para: para, texto: t.nome.toLowerCase() + ' para ' + DIAS[para], pergunta: cap(t.nome) + ': mudar de ' + DIAS[de] + ' para ' + DIAS[para] + '?' }); tudo(); };
+        R.ultima = { fn: fazer, u: JSON.stringify(U) }; fazer(); R.ultima = null;
       }
     }
+    if (R.renderDepois) { R.renderDepois = false; render(g.p); }
     return;
   }
   var dx = ev.clientX - g.x, dy = ev.clientY - g.y;
@@ -1140,6 +1215,278 @@ document.addEventListener('pointerup', function (ev) {
   }
 });
 document.addEventListener('pointercancel', function () { var g = arr.g; if (g && g.f) { g.f.remove(); } arr.g = null; });
+
+/* ============================================================
+   MODO APP: login, banco no Supabase e tempo real
+   S fica no banco (casais.estado). U fica só neste aparelho.
+   ============================================================ */
+/* toda ação passa por aqui: guarda como refazer, caso o banco diga que houve conflito */
+function agir(p, a, el) {
+  var d = Object.assign({}, el.dataset);
+  if (REAL && acaoReal(a)) return;
+  if (a === 'fiz') d.quer = S.feitos[S.hoje + '|' + d.id] ? '0' : '1';
+  var falso = { dataset: d };
+  R.ultima = { fn: function () { acao(p, a, falso); }, u: JSON.stringify(U) };
+  acao(p, a, falso);
+  R.ultima = null;
+}
+function acaoReal(a) {
+  if (a === 'mandar-link') { mandarLink(); return true; }
+  if (a === 'outro-email') { R.etapa = 'entrar'; render(EU); return true; }
+  if (a === 'sair') { sair(); return true; }
+  if (a === 'apagar-ok') { apagarCasa(); return true; }
+  if (R.etapa === 'convite' && a === 'ir') { entrarNoCasal(); return true; }
+  return false;
+}
+function linha(d) { return Array.isArray(d) ? d[0] : d; }
+function semRede(e) { return !e || !e.code; }
+function normalizar(e) {
+  if (typeof e === 'string') { try { e = JSON.parse(e); } catch (x) { e = null; } }
+  var n = novo(); if (!e || !e.nomes) return n;
+  Object.keys(n).forEach(function (k) { if (e[k] === undefined) e[k] = n[k]; });
+  return e;
+}
+function mostrarAparelho() { document.querySelectorAll('.aparelho').forEach(function (x) { x.classList.toggle('eu', x.dataset.p === EU); }); }
+
+/* avisos deste aparelho, um de cada vez */
+function proximoAviso() {
+  var txt = R.avisos.shift();
+  if (txt == null) { R.avisoAtual = null; R.avisoTimer = null; return; }
+  R.avisoAtual = { txt: txt };
+  R.avisoTimer = setTimeout(function () { proximoAviso(); render(EU); }, 3200);
+}
+
+/* estado de tela (U): só no aparelho */
+function chaveU() { return 'ladrilho_tela_' + (R.uid || ''); }
+function guardarU() { if (!R.uid) return; try { localStorage.setItem(chaveU(), JSON.stringify({ A: Object.assign({}, U.A, { aviso: null }), B: Object.assign({}, U.B, { aviso: null }) })); } catch (e) {} }
+function carregarU() { var x = null; try { x = JSON.parse(localStorage.getItem(chaveU())); } catch (e) {} U = x && x.A && x.B ? x : { A: uiNovo('A'), B: uiNovo('B') }; }
+
+/* convite guardado (o link do e-mail pode voltar sem ele) */
+var KC = 'ladrilho_convite';
+function guardarConvite() {
+  var q = new URLSearchParams(location.search), c = q.get('convite'); if (!c) return;
+  try { localStorage.setItem(KC, JSON.stringify({ codigo: c.trim().toUpperCase(), de: q.get('de') || '', n: parseInt(q.get('n'), 10) || 0 })); } catch (e) {}
+}
+function conviteGuardado() { try { return JSON.parse(localStorage.getItem(KC)); } catch (e) { return null; } }
+function esquecerConvite() { try { localStorage.removeItem(KC); } catch (e) {} if (/[?&]convite=/.test(location.search)) history.replaceState(null, '', location.pathname); }
+function linkConvite() {
+  return location.origin + location.pathname.replace(/index\.html$/, '') + '?convite=' + encodeURIComponent(R.codigo) + '&de=' + encodeURIComponent(S.nomes.A || '') + '&n=' + ativas().length;
+}
+function mandarConvite(via) {
+  if (!R.codigo) { avisar(EU, 'Ainda conectando. Tente de novo em um instante.'); return false; }
+  var link = linkConvite();
+  if (via === 'whatsapp') {
+    var url = 'https://wa.me/?text=' + encodeURIComponent((S.nomes.B ? S.nomes.B + ', m' : 'M') + 'ontei a nossa casa no Ladrilho. Vê se vale pra você: ' + link);
+    var w = window.open(url, '_blank'); if (!w) location.href = url;
+  } else { copiar(link); avisar(EU, 'Link copiado.'); }
+  return true;
+}
+function copiar(t) {
+  var velho = function () { var x = document.createElement('textarea'); x.value = t; x.setAttribute('readonly', ''); x.style.position = 'fixed'; x.style.opacity = '0'; document.body.appendChild(x); x.select(); try { document.execCommand('copy'); } catch (e) {} x.remove(); };
+  try { if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(t).catch(velho); return; } } catch (e) {}
+  velho();
+}
+
+/* login por link mágico */
+function mandarLink() {
+  var email = (U[EU].rasc.email || '').trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { avisar(EU, 'Confira o e-mail.'); render(EU); return; }
+  if (R.mandando || !sb) return;
+  R.mandando = true; render(EU);
+  sb.auth.signInWithOtp({ email: email, options: { emailRedirectTo: location.origin + location.pathname + location.search } }).then(function (r) {
+    R.mandando = false;
+    if (r.error) { avisar(EU, /rate|second|limit/i.test(r.error.message || '') ? 'Espere um minuto e peça de novo.' : 'Não deu para mandar o link. Tente de novo.'); render(EU); return; }
+    R.email = email; R.etapa = 'link'; render(EU);
+  }, function () { R.mandando = false; avisar(EU, 'Sem conexão. Tente de novo.'); render(EU); });
+}
+function iniciar(user) {
+  R.user = user; R.uid = user.id; R.email = user.email || '';
+  if (R.canal) { sb.removeChannel(R.canal); R.canal = null; }
+  R.casalId = null; R.previa = null; naFila = []; R.etapa = 'carregando'; R.msg = ''; render(EU);
+  if (/access_token=|error_description=/.test(location.hash)) history.replaceState(null, '', location.pathname + location.search);
+  var tentar = function () { setTimeout(function () { if (R.uid === user.id && R.etapa === 'carregando') iniciar(user); }, 5000); };
+  sb.from('pessoas').select('casal_id,papel').eq('user_id', user.id).maybeSingle().then(function (r) {
+    if (R.uid !== user.id) return;
+    if (r.error) { R.msg = 'Não deu para conectar. Confira a internet.'; render(EU); tentar(); return; }
+    carregarU();
+    if (r.data) {
+      esquecerConvite();
+      sb.from('casais').select('id,codigo,estado,versao').eq('id', r.data.casal_id).maybeSingle().then(function (c) {
+        if (R.uid !== user.id) return;
+        if (c.error || !c.data) { R.msg = 'Não deu para conectar. Confira a internet.'; render(EU); tentar(); return; }
+        abrirCasa(c.data, r.data.papel);
+      });
+      return;
+    }
+    var cv = conviteGuardado();
+    if (cv && cv.codigo) { EU = 'B'; mostrarAparelho(); S = novo(); S.nomes.A = cv.de || ''; R.previa = cv; R.etapa = 'convite'; render(EU); return; }
+    comecarSemCasa();
+  }, function () { R.msg = 'Não deu para conectar. Confira a internet.'; render(EU); tentar(); });
+}
+function comecarSemCasa() {   // o começo atual: nomes, tarefas, quem faz, tempo
+  EU = 'A'; mostrarAparelho(); S = novo(); R.casalId = null; R.codigo = null; R.confirmado = null; naFila = [];
+  if (['boas', 'nomes'].indexOf(U.A.tela) < 0) U.A.tela = 'boas';
+  R.etapa = 'app'; tudo();
+}
+function abrirCasa(c, papel) {
+  EU = papel; mostrarAparelho();
+  R.casalId = c.id; R.codigo = c.codigo; R.versao = c.versao;
+  S = normalizar(c.estado); S.hoje = hojeReal(); R.confirmado = JSON.stringify(S);
+  naFila = []; R.etapa = 'app';
+  assinar(); enviarEventos(); tudo();
+}
+function criarCasa() {
+  if (R.criando || R.casalId || !sb) return; R.criando = true;
+  sb.rpc('criar_casal', { p_nome: S.nomes.A || '' }).then(function (r) {
+    R.criando = false;
+    if (r.error) {
+      if (!semRede(r.error) && /já faz parte/.test(r.error.message || '')) { iniciar(R.user); return; }
+      avisar(EU, 'Sem conexão. Tente de novo.'); render(EU); return;
+    }
+    var c = linha(r.data); R.casalId = c.id; R.codigo = c.codigo; R.versao = c.versao;
+    if (!naFila.length) naFila.push({ fn: function () {}, u: JSON.stringify(U) });
+    assinar(); enviarEventos(); sincronizar();
+  }, function () { R.criando = false; });
+}
+function entrarNoCasal() {
+  if (R.entrando || !R.previa) return; R.entrando = true;
+  sb.rpc('entrar_no_casal', { p_codigo: R.previa.codigo, p_nome: '' }).then(function (r) {
+    R.entrando = false;
+    if (r.error) {
+      if (semRede(r.error)) { avisar(EU, 'Sem conexão. Tente de novo.'); render(EU); return; }
+      esquecerConvite(); R.previa = null; avisar(EU, cap(r.error.message || 'não deu para entrar nessa casa') + '.');
+      comecarSemCasa(); return;
+    }
+    esquecerConvite(); R.previa = null;
+    U = { A: uiNovo('A'), B: uiNovo('B') }; U.B.tela = 'revisar';
+    abrirCasa(linha(r.data), 'B');
+    if (S.nomes.B) sb.from('pessoas').update({ nome: S.nomes.B }).eq('user_id', R.uid).then(function () {}, function () {});
+  }, function () { R.entrando = false; avisar(EU, 'Sem conexão. Tente de novo.'); render(EU); });
+}
+function semSessao() {
+  if (R.canal && sb) { sb.removeChannel(R.canal); R.canal = null; }
+  R.user = null; R.uid = null; R.casalId = null; R.previa = null; naFila = []; S = novo();
+  U = { A: uiNovo('A'), B: uiNovo('B') }; EU = 'A'; mostrarAparelho();
+  R.etapa = 'entrar';
+  if (R.erroLink) { R.erroLink = false; avisar(EU, 'Esse link não vale mais. Peça outro.'); }
+  render(EU);
+}
+function sair() { sb.auth.signOut().then(semSessao, semSessao); }
+function apagarCasa() {
+  sb.rpc('apagar_dados_do_casal').then(function (r) {
+    if (r.error) { avisar(EU, 'Não deu para apagar. Tente de novo.'); render(EU); return; }
+    try { localStorage.removeItem(chaveU()); } catch (e) {}
+    iniciar(R.user); avisar(EU, 'Os dados da casa foram apagados.');
+  }, function () { avisar(EU, 'Sem conexão. Tente de novo.'); render(EU); });
+}
+function casaSumiu() { iniciar(R.user); avisar(EU, 'Os dados da casa foram apagados.'); }
+
+/* salvar: a fila de ações que o banco ainda não confirmou */
+function salvarReal() {
+  guardarU();
+  if (R.etapa !== 'app' || reaplicando) { R.ultima = null; return; }
+  if (JSON.stringify(S) !== R.confirmado || naFila.length) naFila.push(R.ultima || { fn: function () {}, u: JSON.stringify(U) });
+  R.ultima = null;
+  if (!R.casalId) { if (EU === 'A' && S.nomes.A && R.uid) criarCasa(); return; }
+  sincronizar();
+}
+function sincronizar() {
+  if (!REAL || enviando || !naFila.length || !R.casalId) return;
+  if (JSON.stringify(S) === R.confirmado) { naFila = []; return; }
+  enviando = true;
+  var n = naFila.length, corpo = JSON.parse(JSON.stringify(S)), id = R.casalId;
+  sb.rpc('salvar_estado', { p_estado: corpo, p_versao: R.versao }).then(function (r) {
+    enviando = false;
+    if (id !== R.casalId) return;
+    if (!r.error) {
+      R.versao = linha(r.data).versao; R.confirmado = JSON.stringify(corpo); naFila.splice(0, n); R.tentativas = 0;
+      var b = R.buffer; R.buffer = null;
+      if (b && b.versao > R.versao) aplicarRemoto(b); else sincronizar();
+      return;
+    }
+    R.buffer = null;
+    if (r.error.code === '40001' || /conflito/.test(r.error.message || '')) {
+      if ((R.tentativas || 0) < 3) { R.tentativas = (R.tentativas || 0) + 1; recarregar(); return; }   // recarrega, refaz e tenta de novo
+    } else if (semRede(r.error)) { setTimeout(sincronizar, 5000); return; }
+    R.tentativas = 0; naFila = []; R.versao = -1;
+    avisar(EU, 'Não deu para salvar. Tente de novo.'); render(EU); recarregar();
+  }, function () { enviando = false; setTimeout(sincronizar, 5000); });
+}
+function recarregar() {
+  if (!R.casalId || !sb) return;
+  var id = R.casalId;
+  sb.from('casais').select('id,codigo,estado,versao').eq('id', id).maybeSingle().then(function (r) {
+    if (id !== R.casalId) return;
+    if (r.error) { if (naFila.length) setTimeout(recarregar, 5000); return; }
+    if (!r.data) { casaSumiu(); return; }
+    chegou(r.data);
+    if (!enviando && naFila.length && r.data.versao <= R.versao) sincronizar();
+  }, function () { if (naFila.length) setTimeout(recarregar, 5000); });
+}
+function chegou(row) {
+  if (enviando) { if (!R.buffer || row.versao > R.buffer.versao) R.buffer = row; return; }
+  if (row.versao > R.versao) aplicarRemoto(row);
+}
+function aplicarRemoto(row) {
+  var velho = S;
+  R.versao = row.versao; if (row.codigo) R.codigo = row.codigo;
+  S = normalizar(row.estado); S.hoje = hojeReal(); R.confirmado = JSON.stringify(S);
+  if (naFila.length) reaplicar(row);
+  if (R.etapa === 'app') avisosDaMudanca(velho, S);
+  if (arr.g && arr.g.on) R.renderDepois = true; else render(EU);
+  guardarU();
+  if (naFila.length) sincronizar();
+}
+function reaplicar(row) {   // o estado novo do banco + as ações deste aparelho que ainda não foram salvas
+  reaplicando = true;
+  try { U = JSON.parse(naFila[0].u); naFila.forEach(function (x) { x.fn(); }); checarMarcos(); }
+  catch (e) { console.error(e); naFila = []; S = normalizar(row.estado); S.hoje = hojeReal(); }
+  reaplicando = false;
+}
+/* compara o estado de antes com o que chegou e mostra o aviso que o outro celular mandaria */
+function avisosDaMudanca(v, n) {
+  if (!v || !v.nomes) return;
+  var o = outro(EU), msgs = [], nome = function (k) { var t = tarefa(k.split('|')[1]); return t ? t.nome.toLowerCase() : ''; };
+  if (v.fase !== 'ativo' && n.fase === 'ativo') { U[EU].tela = 'hoje'; U[EU].folha = { tipo: 'festa' }; }
+  else if (v.fase !== 'ajuste' && n.fase === 'ajuste' && EU === 'A') msgs.push(nm('B') + ' conferiu e mudou ' + (n.mudancas.length === 1 ? '1 coisa' : n.mudancas.length + ' coisas') + '.');
+  Object.keys(n.feitos || {}).forEach(function (k) {
+    var f = n.feitos[k], a = (v.feitos || {})[k];
+    if (!a && f.por === o) msgs.push(nm(o) + ' fez: ' + nome(k) + '.');
+    if (a && !a.obrigado && f.obrigado && f.por === EU) msgs.push(nm(o) + ' agradeceu por ' + nome(k) + '.');
+  });
+  var antes = {}; (v.propostas || []).forEach(function (x) { antes[x.id] = x; });
+  (n.propostas || []).forEach(function (x) {
+    var a = antes[x.id];
+    if (!a && x.por === o && x.status === 'pendente') msgs.push(nm(o) + ' pediu: ' + x.texto);
+    if (a && a.status === 'pendente' && x.status !== 'pendente' && x.por === EU) msgs.push(x.status === 'aceita' ? nm(o) + ' topou: ' + x.texto : nm(o) + ' preferiu deixar como está: ' + x.texto);
+  });
+  (n.checkins || []).forEach(function (c) { if (c.p === o && !(v.checkins || []).some(function (x) { return x.p === c.p && x.sem === c.sem; })) msgs.push(nm(o) + ' respondeu como foi a semana.'); });
+  Object.keys(n.folgas || {}).forEach(function (d) { if ((v.folgas || {})[d] === undefined) msgs.push(n.folgas[d] ? nm(o) + ' marcou que a folga rolou.' : nm(o) + ' marcou que a folga ficou pra próxima.'); });
+  var mv = {}; (v.marcos || []).forEach(function (m) { mv[m.id] = 1; });
+  (n.marcos || []).forEach(function (m) { if (!mv[m.id] && m.id !== 'combinado') msgs.push('Novo marco: ' + m.txt); });
+  msgs.forEach(function (t) { avisar(EU, t); });
+}
+/* tempo real: a linha do casal mudou no banco */
+function assinar() {
+  if (R.canal) sb.removeChannel(R.canal);
+  var id = R.casalId;
+  R.canal = sb.channel('casal-' + id)
+    .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'casais', filter: 'id=eq.' + id }, function (m) {
+      if (id !== R.casalId) return;
+      if (m.new && m.new.estado && typeof m.new.versao === 'number') chegou(m.new); else recarregar();
+    })
+    .subscribe(function (st) { if (st === 'SUBSCRIBED') recarregar(); });   // ao (re)conectar, pega o que perdeu
+}
+/* eventos: o que o protótipo chama de "Dados do teste" vai também para a tabela eventos */
+function gravarEvento(e) { if (reaplicando) return; (R.eventos = R.eventos || []).push(e); enviarEventos(); }
+function enviarEventos() {
+  if (!R.casalId || !sb || !R.eventos || !R.eventos.length) return;
+  var l = R.eventos.splice(0), id = R.casalId;
+  try {
+    sb.from('eventos').insert(l.map(function (e) { return { casal_id: id, evento: e.evento, dados: e }; }))
+      .then(function (r) { if (r.error) console.warn('eventos:', r.error.message); }, function () {});
+  } catch (err) {}
+}
 
 /* ============================================================
    CONTROLES DO PROTÓTIPO (fora dos celulares)
@@ -1187,10 +1534,35 @@ document.querySelector('.proto-barra').addEventListener('click', function (ev) {
   }
   tudo();
 });
-if (window.matchMedia('(max-width:860px)').matches) document.getElementById('proto').classList.add('um');
+if (!REAL && window.matchMedia('(max-width:860px)').matches) document.getElementById('proto').classList.add('um');
 window.__S = function () { return S; }; window.__U = function () { return U; };
-setInterval(function () { ['A', 'B'].forEach(function (p) { var s = document.querySelector('#app-' + p + ' .status span'); if (s) s.textContent = hora(); }); }, 30000);
-tudo();
+setInterval(function () {
+  ['A', 'B'].forEach(function (p) { var s = document.querySelector('#app-' + p + ' .status span'); if (s) s.textContent = hora(); });
+  if (REAL && R.etapa === 'app' && S.hoje !== hojeReal()) tudo();   // virou o dia
+}, 30000);
+if (!REAL) tudo();
+else {
+  document.body.classList.add('real'); document.title = 'Ladrilho';
+  window.__R = function () { return R; };
+  R.erroLink = /error_code=|error=access_denied/.test(location.hash);
+  guardarConvite(); mostrarAparelho(); render(EU);
+  if (!window.supabase || !window.SUPABASE_URL || !window.SUPABASE_ANON_KEY) { R.msg = 'Não deu para carregar. Confira a internet e abra de novo.'; render(EU); }
+  else {
+    sb = window.supabase.createClient(window.SUPABASE_URL, window.SUPABASE_ANON_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: 'implicit' } });
+    sb.auth.onAuthStateChange(function (ev, sess) {
+      setTimeout(function () {   // fora do callback: o Supabase pede para não chamar o banco aqui dentro
+        if (sess && sess.user) { if (R.uid !== sess.user.id) iniciar(sess.user); else R.user = sess.user; }
+        else if (R.uid || R.etapa === 'carregando') semSessao();
+      }, 0);
+    });
+  }
+  document.addEventListener('visibilitychange', function () {   // celular acordou: pega o que mudou enquanto dormia
+    if (document.visibilityState !== 'visible' || R.etapa !== 'app') return;
+    if (S.hoje !== hojeReal()) tudo();
+    recarregar();
+  });
+  window.addEventListener('online', function () { sincronizar(); recarregar(); });
+}
 })();
 </script>
 <script>if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) navigator.serviceWorker.register('sw.js');</script>
